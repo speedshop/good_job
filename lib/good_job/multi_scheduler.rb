@@ -92,6 +92,22 @@ module GoodJob
       end
     end
 
+    # Resize one scheduler by queue string, or the only scheduler when no queue string is given.
+    # @param max_threads [Integer]
+    # @param queues [String, nil]
+    # @return [Integer]
+    def scale(max_threads:, queues: nil)
+      scheduler = if queues
+                    schedulers.find { |candidate| candidate.stats[:queues] == queues }
+                  elsif schedulers.one?
+                    schedulers.first
+                  end
+
+      raise ArgumentError, "No scheduler matches queues=#{queues.inspect}" unless scheduler
+
+      scheduler.max_threads = max_threads
+    end
+
     def stats
       scheduler_stats = schedulers.map(&:stats)
 

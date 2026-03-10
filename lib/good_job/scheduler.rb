@@ -38,10 +38,6 @@ module GoodJob # :nodoc:
     #   @return [Array<GoodJob::Scheduler>, nil]
     cattr_reader :instances, default: Concurrent::Array.new, instance_reader: false
 
-    # Human readable name of the scheduler that includes configuration values.
-    # @return [String]
-    attr_reader :name
-
     # Whether to lower the thread priority to a fixed value
     # @return [Boolean]
     attr_accessor :lower_thread_priority
@@ -64,9 +60,6 @@ module GoodJob # :nodoc:
         @executor_options[:max_threads] = max_threads
         @executor_options[:max_queue] = max_threads
       end
-      @name = "GoodJob::Scheduler(queues=#{@performer.name} max_threads=#{@executor_options[:max_threads]})"
-      @executor_options[:name] = name
-
       @cleanup_tracker = CleanupTracker.new(cleanup_interval_seconds: cleanup_interval_seconds, cleanup_interval_jobs: cleanup_interval_jobs)
       @executor_options[:name] = name
 
@@ -75,6 +68,41 @@ module GoodJob # :nodoc:
       create_executor
       warm_cache if warm_cache_on_initialize
       self.class.instances << self
+    end
+
+    # Human readable name of the scheduler that includes configuration values.
+    # @return [String]
+    def name
+      "GoodJob::Scheduler(queues=#{@performer.name} max_threads=#{max_threads})"
+    end
+
+    # @return [Integer]
+    def max_threads
+      @executor_options[:max_threads]
+    end
+
+    # Resize the scheduler without restarting active work.
+    # Increasing concurrency can immediately start additional work.
+    # Decreasing concurrency allows active threads to drain naturally.
+    # @param value [Integer]
+    # @return [Integer]
+    def max_threads=(value)
+      value = Integer(value)
+      raise ArgumentError, "Scheduler#max_threads must be greater than 0" unless value.positive?
+
+      previous_max_threads = max_threads
+      return value if value == previous_max_threads
+
+      @executor_options[:max_threads] = value
+      @executor_options[:max_queue] = value
+      @executor_options[:name] = name
+      executor&.max_threads = value
+
+      if running? && value > previous_max_threads
+        (value - previous_max_threads).times { create_thread }
+      end
+
+      value
     end
 
     # Tests whether the scheduler is running.
@@ -212,8 +240,8 @@ module GoodJob # :nodoc:
       {
         name: name,
         queues: performer.name,
-        max_threads: @executor_options[:max_threads],
-        active_threads: @executor_options[:max_threads] - available_threads,
+        max_threads: max_threads,
+        active_threads: executor.active_count,
         available_threads: available_threads,
         max_cache: @max_cache,
         active_cache: cache_count,
@@ -230,7 +258,7 @@ module GoodJob # :nodoc:
         Rails.application.executor.wrap do
           thr_performer.next_at(
             limit: @max_cache,
-            now_limit: @executor_options[:max_threads]
+            now_limit: max_threads
           ).each do |scheduled_at|
             thr_scheduler.create_thread({ scheduled_at: scheduled_at })
           end
@@ -319,6 +347,19 @@ module GoodJob # :nodoc:
     # Custom sub-class of +Concurrent::ThreadPoolExecutor+ to add additional worker status.
     # @private
     class ThreadPoolExecutor < ::Concurrent::ThreadPoolExecutor
+      def max_threads=(value)
+        synchronize do
+          if Concurrent.on_jruby?
+            @max_queue = value
+            @executor.setMaximumPoolSize(value)
+          else
+            @max_length = value
+            @max_queue = value
+            prune_idle_workers_to_max_length
+          end
+        end
+      end
+
       # Number of inactive threads available to execute tasks.
       # https://github.com/ruby-concurrency/concurrent-ruby/issues/684#issuecomment-427594437
       # @return [Integer]
@@ -330,6 +371,36 @@ module GoodJob # :nodoc:
             workers_still_to_be_created = @max_length - @pool.length
             workers_created_but_waiting = @ready.length
             workers_still_to_be_created + workers_created_but_waiting
+          end
+        end
+      end
+
+      if !Concurrent.on_jruby?
+        def ready_worker(worker, last_message)
+          synchronize do
+            task_and_args = @queue.shift
+            if task_and_args
+              worker << task_and_args
+            elsif running?
+              if @pool.length > @max_length
+                worker.stop
+              else
+                raise unless last_message
+
+                @ready.push([worker, last_message])
+              end
+            else
+              worker.stop
+            end
+          end
+        end
+
+        private
+
+        def prune_idle_workers_to_max_length
+          while @pool.length > @max_length && @ready.any?
+            worker, = @ready.shift
+            worker.stop
           end
         end
       end

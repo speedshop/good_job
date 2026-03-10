@@ -171,6 +171,16 @@ module GoodJob
     _shutdown_all(Capsule.instances, :restart, timeout: timeout)
   end
 
+  # Resize the thread count of a running capsule without restarting it.
+  # When queues are configured as multiple pools, pass the queue string to target one pool.
+  # @param max_threads [Integer]
+  # @param queues [String, nil]
+  # @param capsule [GoodJob::Capsule]
+  # @return [Integer, nil]
+  def self.scale(max_threads:, queues: nil, capsule: GoodJob.capsule)
+    capsule.scale(max_threads: max_threads, queues: queues)
+  end
+
   # Sends +#shutdown+ or +#restart+ to executable objects ({GoodJob::Notifier}, {GoodJob::Poller}, {GoodJob::Scheduler}, {GoodJob::MultiScheduler}, {GoodJob::CronManager}, {GoodJob::SharedExecutor})
   # @param executables [Array<Notifier, Poller, Scheduler, MultiScheduler, CronManager, SharedExecutor>] Objects to shut down.
   # @param method_name [Symbol] Method to call, e.g. +:shutdown+ or +:restart+.

@@ -10,6 +10,15 @@ RSpec.describe GoodJob::Scheduler do
       scheduler = described_class.new(performer)
       expect(scheduler.name).to eq('GoodJob::Scheduler(queues=* max_threads=5)')
     end
+
+    it 'reflects runtime thread count changes' do
+      scheduler = described_class.new(performer)
+
+      scheduler.max_threads = 7
+
+      expect(scheduler.name).to eq('GoodJob::Scheduler(queues=* max_threads=7)')
+      scheduler.shutdown
+    end
   end
 
   context 'when thread error' do
@@ -214,6 +223,73 @@ RSpec.describe GoodJob::Scheduler do
       expect(barrier.wait(10)).to eq true
 
       finish_event.set
+      scheduler.shutdown
+    end
+  end
+
+  describe '#max_threads=' do
+    it 'updates the scheduler stats without a restart' do
+      scheduler = described_class.new(performer, max_threads: 2)
+
+      expect { scheduler.max_threads = 4 }
+        .to change { scheduler.stats[:max_threads] }.from(2).to(4)
+      expect(scheduler).to be_running
+
+      scheduler.shutdown
+    end
+
+    it 'retires surplus idle threads when decreasing concurrency', :skip_if_java do
+      block_threads = Concurrent::Event.new
+      started_threads = Concurrent::AtomicFixnum.new(0)
+
+      allow(performer).to receive(:next) do
+        started_threads.increment
+        block_threads.wait(5)
+        nil
+      end
+
+      scheduler = described_class.new(performer, max_threads: 3)
+      3.times { scheduler.create_thread }
+      sleep_until { started_threads.value == 3 }
+
+      scheduler.max_threads = 1
+      expect(scheduler.stats).to include(max_threads: 1, active_threads: 3)
+
+      block_threads.set
+      sleep_until { scheduler.stats[:active_threads].zero? && scheduler.stats[:available_threads] == 1 }
+
+      expect(scheduler.stats).to include(max_threads: 1, active_threads: 0, available_threads: 1)
+      scheduler.shutdown
+    end
+
+    it 'starts additional work immediately when increasing concurrency', :skip_if_java do
+      started_threads = Concurrent::AtomicFixnum.new(0)
+      finish_threads = Concurrent::Event.new
+
+      allow(performer).to receive(:next) do
+        started_threads.increment
+        finish_threads.wait(5)
+        nil
+      end
+
+      scheduler = described_class.new(performer, max_threads: 1)
+      scheduler.create_thread
+      sleep_until { started_threads.value == 1 }
+
+      scheduler.max_threads = 3
+      sleep_until { started_threads.value == 3 }
+      expect(scheduler.stats).to include(max_threads: 3, active_threads: 3)
+
+      finish_threads.set
+      scheduler.shutdown
+    end
+
+    it 'raises on non-positive values' do
+      scheduler = described_class.new(performer)
+
+      expect { scheduler.max_threads = 0 }
+        .to raise_error(ArgumentError, 'Scheduler#max_threads must be greater than 0')
+
       scheduler.shutdown
     end
   end

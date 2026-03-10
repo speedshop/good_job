@@ -113,4 +113,32 @@ RSpec.describe GoodJob::MultiScheduler do
       expect(stats[:schedulers].first[:queues]).to eq '*'
     end
   end
+
+  describe '#scale' do
+    it 'updates the only scheduler when queues are not specified' do
+      scheduler = instance_double(GoodJob::Scheduler, stats: { queues: '*' })
+      allow(scheduler).to receive(:max_threads=).with(7).and_return(7)
+      multi_scheduler = described_class.new([scheduler])
+
+      expect(multi_scheduler.scale(max_threads: 7)).to eq 7
+      expect(scheduler).to have_received(:max_threads=).with(7)
+    end
+
+    it 'updates the matching scheduler when queues are specified' do
+      scheduler_1 = instance_double(GoodJob::Scheduler, stats: { queues: '*' })
+      scheduler_2 = instance_double(GoodJob::Scheduler, stats: { queues: 'mice,ferrets' })
+      allow(scheduler_2).to receive(:max_threads=).with(7).and_return(7)
+      multi_scheduler = described_class.new([scheduler_1, scheduler_2])
+
+      expect(multi_scheduler.scale(max_threads: 7, queues: 'mice,ferrets')).to eq 7
+      expect(scheduler_2).to have_received(:max_threads=).with(7)
+    end
+
+    it 'raises when no scheduler matches the queue string' do
+      multi_scheduler = described_class.new([instance_double(GoodJob::Scheduler, stats: { queues: '*' })])
+
+      expect { multi_scheduler.scale(max_threads: 7, queues: 'mice') }
+        .to raise_error(ArgumentError, 'No scheduler matches queues="mice"')
+    end
+  end
 end

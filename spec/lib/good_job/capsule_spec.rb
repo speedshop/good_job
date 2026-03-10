@@ -148,4 +148,17 @@ describe GoodJob::Capsule do
       expect(capsule.create_thread).to be_nil
     end
   end
+
+  describe '#scale' do
+    it 'passes the resize request to the multi scheduler' do
+      multi_scheduler = instance_double(GoodJob::MultiScheduler, shutdown?: true, shutdown: nil, scale: 7)
+      allow(GoodJob::MultiScheduler).to receive(:from_configuration).and_return(multi_scheduler)
+
+      capsule = described_class.new
+      capsule.start
+
+      expect(capsule.scale(max_threads: 7, queues: '*')).to eq 7
+      expect(multi_scheduler).to have_received(:scale).with(max_threads: 7, queues: '*')
+    end
+  end
 end

@@ -116,6 +116,14 @@ module GoodJob
       @multi_scheduler&.lower_thread_priority = value
     end
 
+    # Resize the scheduler thread count without restarting the capsule.
+    # @param max_threads [Integer]
+    # @param queues [String, nil]
+    # @return [Integer, nil]
+    def scale(max_threads:, queues: nil)
+      @multi_scheduler&.scale(max_threads: max_threads, queues: queues)
+    end
+
     private
 
     def configuration
